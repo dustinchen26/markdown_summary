@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TerraEdge BIOS · 開機流程對照報告 (精簡版)</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <style>
+        body { background: #f2f5f9; font-family: 'Segoe UI', Roboto, system-ui; }
+        .report-card { border: none; box-shadow: 0 6px 14px rgba(0,0,0,0.04); border-radius: 20px; }
+        .phase-badge { font-weight: 500; padding: 5px 12px; border-radius: 30px; font-size: 0.8rem; }
+        .phase-SEC { background: #b2a08b; color: white; }
+        .phase-PEI { background: #3b6e9c; color: white; }
+        .phase-DXE { background: #2a8a6c; color: white; }
+        .phase-BDS { background: #c07a3e; color: white; }
+        .phase-SMM { background: #a54264; color: white; }
+        .device-badge { background: #eef2f6; padding: 2px 12px; border-radius: 20px; font-size: 0.7rem; }
+        .flow-line { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; }
+        .flow-node { padding: 10px 24px; background: white; border-radius: 40px; margin: 6px; font-weight: 600; box-shadow: 0 3px 8px rgba(0,0,0,0.03); border: 1px solid #dee4ed; }
+        .arrow { color: #6c7a8a; font-size: 1.5rem; margin: 0 5px; }
+        .table-fixed { font-size: 0.9rem; }
+        .table-fixed th { background: #f0f4fa; font-weight: 600; }
+        .key-module-row { background-color: #fafbff; }
+        .summary-badge { background: #1a3a5c; color: white; padding: 6px 16px; border-radius: 30px; }
+        .upload-zone { background: white; border-radius: 24px; padding: 1.8rem; }
+        .fw-semibold { font-weight: 600; }
+    </style>
+</head>
+<body class="p-3 p-md-4">
+<div class="container-lg">
+    <!-- 標頭 + 按鈕區域 -->
+    <div class="d-flex flex-wrap align-items-center justify-content-between mb-4">
+        <div>
+            <h2 class="fw-bold mb-0"><i class="fas fa-microchip me-2 text-primary"></i>TerraEdge · Power On Sequence</h2>
+            <p class="text-secondary-emphasis mt-1">AMI Kaseyville · Intel Birch Stream · 對照 UEFI Framework 流程</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2 mt-2">
+            <div class="upload-zone shadow-sm d-flex gap-2">
+                <div>
+                    <label class="form-label small fw-semibold mb-1"><i class="far fa-file-code"></i> JSON</label>
+                    <input class="form-control form-control-sm" type="file" id="jsonFileInput" accept=".json">
+                </div>
+                <div>
+                    <label class="form-label small fw-semibold mb-1"><i class="far fa-file-alt"></i> MD (opt)</label>
+                    <input class="form-control form-control-sm" type="file" id="mdFileInput" accept=".md,.txt">
+                </div>
+                <div class="align-self-end">
+                    <button class="btn btn-primary btn-sm px-4 fw-semibold" id="generateBtn"><i class="fas fa-sync-alt me-1"></i>更新網頁</button>
+                </div>
+            </div>
+            <div class="align-self-end">
+                <button class="btn btn-outline-secondary btn-sm px-4 fw-semibold" id="downloadMdBtn"><i class="fas fa-download me-1"></i>下載 Markdown</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 動態報告區 -->
+    <div id="reportContainer">
+        <div class="text-center py-5 text-secondary bg-white rounded-4 shadow-sm">
+            <i class="fas fa-cloud-upload-alt fa-3x mb-3"></i>
+            <h5>請上傳 PowerOnSequence_Enhanced.json</h5>
+            <p>系統將自動解析並生成 BIOS 開機流程對照表，亦可下載為 Markdown 貼至 Redmine</p>
+        </div>
+    </div>
+    <div id="loadingSpinner" class="text-center py-4 d-none">
+        <div class="spinner-border text-primary" role="status"></div>
+        <p class="mt-2">解析資料中…</p>
+    </div>
+</div>
+
+<script>
+    (function(){
+        const jsonInput = document.getElementById('jsonFileInput');
+        const mdInput = document.getElementById('mdFileInput');
+        const generateBtn = document.getElementById('generateBtn');
+        const downloadBtn = document.getElementById('downloadMdBtn');
+        const container = document.getElementById('reportContainer');
+        const spinner = document.getElementById('loadingSpinner');
+
+        let currentJsonData = null;      // 儲存解析後的JSON
+        const IMPORTANT_DEVICES = ['CPU', 'Memory', 'PCIe', 'BIOS Flash', 'NVMe', 'USB', 'RTC', 'Video', 'Boot Device', 'BMC/IPMI', 'Network', 'Serial', 'Power Button', 'Chipset', 'Security'];
+
+        function readFile(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = e => resolve(e.target.result);
+                reader.onerror = reject;
+                reader.readAsText(file);
+            });
+        }
+
+        function getPhaseClass(phase) {
+            const map = { 'SEC':'phase-SEC','PEI':'phase-PEI','DXE':'phase-DXE','BDS':'phase-BDS','SMM':'phase-SMM' };
+            return map[phase] || 'bg-secondary text-white';
+        }
+
+        // 核心渲染 HTML
+        function renderHtml(data) {
+            const jsonData = data.jsonData;
+            const phaseModules = jsonData.phase_modules || {};
+            const hwSeq = jsonData.hardware_sequence || [];
+            const oemHooksTotal = jsonData.oem_hooks?.length || 0;
+            const totalModules = jsonData.total_modules || 0;
+
+            let html = `
+            <div class="report-card card mb-4">
+                <div class="card-body py-3">
+                    <div class="flow-line">
+                        <span class="flow-node"><i class="fas fa-power-off me-1"></i>HW Reset</span>
+                        <span class="arrow"><i class="fas fa-chevron-right"></i></span>
+                        <span class="flow-node phase-SEC text-white">SEC</span>
+                        <span class="arrow"><i class="fas fa-chevron-right"></i></span>
+                        <span class="flow-node phase-PEI text-white">PEI (FSP-M/S)</span>
+                        <span class="arrow"><i class="fas fa-chevron-right"></i></span>
+                        <span class="flow-node phase-DXE text-white">DXE</span>
+                        <span class="arrow"><i class="fas fa-chevron-right"></i></span>
+                        <span class="flow-node phase-BDS text-white">BDS</span>
+                        <span class="arrow"><i class="fas fa-chevron-right"></i></span>
+                        <span class="flow-node bg-dark text-white">OS Boot</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="d-flex flex-wrap gap-3 mb-3">
+                <span class="summary-badge"><i class="fas fa-cubes me-1"></i>總模組: ${totalModules}</span>
+                <span class="summary-badge"><i class="fas fa-puzzle-piece me-1"></i>OEM Hooks: ${oemHooksTotal}</span>
+                <span class="summary-badge"><i class="fas fa-list-ol me-1"></i>硬體步驟: ${hwSeq.length}</span>
+            </div>
+
+            <div class="report-card card mb-4">
+                <div class="card-header bg-white border-0 pt-3 pb-1 fw-bold"><i class="fas fa-microchip me-2 text-primary"></i>📋 硬體初始化對照表</div>
+                <div class="card-body p-0" style="max-height: 400px; overflow-y: auto;">
+                    <table class="table table-hover align-middle table-fixed mb-0">
+                        <thead class="table-light"><tr><th>HW Step</th><th>Phase</th><th>Entry Point</th><th>Source</th><th>裝置</th></tr></thead>
+                        <tbody>`;
+            hwSeq.forEach(step => {
+                const fileName = step.file_path ? step.file_path.split(/[\\/]/).pop() : '';
+                html += `<tr><td class="fw-semibold">${step.hw_step||''}</td><td><span class="phase-badge ${getPhaseClass(step.uefi_phase)}">${step.uefi_phase}</span></td><td><code>${step.code_entry||'N/A'}</code></td><td class="small">${fileName}</td><td>${step.uefi_phase}</td></tr>`;
+            });
+            html += `</tbody></table></div></div>`;
+
+            const phaseOrder = ['SEC','PEI','DXE','BDS','SMM'];
+            phaseOrder.forEach(phase => {
+                const modules = phaseModules[phase] || [];
+                const importantModules = modules.filter(m => IMPORTANT_DEVICES.some(k => (m.device_category||'').includes(k)));
+                if (importantModules.length === 0) return;
+                html += `<div class="report-card card mb-4"><div class="card-header bg-white d-flex align-items-center"><span class="phase-badge ${getPhaseClass(phase)} me-3">${phase}</span><span class="fw-semibold">關鍵模組</span><span class="ms-auto small">${importantModules.length} 項</span></div><div class="card-body p-0" style="max-height:360px;overflow-y:auto;"><table class="table table-sm table-fixed mb-0"><thead><tr><th>模組</th><th>Entry</th><th>裝置</th><th>來源</th></tr></thead><tbody>`;
+                importantModules.slice(0,35).forEach(m => {
+                    const entry = m.entry_point || (m.entry_reason==='LIBRARY_SKIP'?'(Lib)':'—');
+                    const location = m.entry_file ? m.entry_file.split(/[\\/]/).pop() : '—';
+                    html += `<tr><td><code>${m.name||''}</code></td><td>${entry}</td><td><span class="device-badge">${m.device_category||'Other'}</span></td><td class="small">${location}:${m.entry_line||''}</td></tr>`;
+                });
+                if(importantModules.length>35) html += `<tr><td colspan="4" class="text-center">…及其他 ${importantModules.length-35} 項</td></tr>`;
+                html += `</tbody></table></div></div>`;
+            });
+            html += `<div class="report-card card"><div class="card-body d-flex gap-3"><i class="fas fa-code-branch fa-2x text-secondary"></i><div><span class="fw-bold">OEM Hooks 總數:</span> ${oemHooksTotal} 個</div></div></div>`;
+            return html;
+        }
+
+        // 生成 Markdown 文字 (下載用)
+        function generateMarkdown(data) {
+            const jsonData = data.jsonData;
+            const phaseModules = jsonData.phase_modules || {};
+            const hwSeq = jsonData.hardware_sequence || [];
+            const oemHooksTotal = jsonData.oem_hooks?.length || 0;
+            const totalModules = jsonData.total_modules || 0;
+            let md = `# TerraEdge BIOS Power On Sequence 報告\n\n`;
+            md += `**總模組數**: ${totalModules}  |  **OEM Hooks**: ${oemHooksTotal}  |  **硬體步驟**: ${hwSeq.length}\n\n`;
+            md += `## 1. UEFI 執行流程\n\`HW Reset → SEC → PEI → DXE → BDS → OS Boot\`\n\n`;
+            md += `## 2. 硬體初始化對照表\n\n| HW Step | Phase | Entry Point | 原始碼檔案 |\n|---------|-------|-------------|-----------|\n`;
+            hwSeq.forEach(s => {
+                const fileName = s.file_path ? s.file_path.split(/[\\/]/).pop() : '';
+                md += `| ${s.hw_step||''} | ${s.uefi_phase||''} | ${s.code_entry||'N/A'} | ${fileName} |\n`;
+            });
+            md += `\n## 3. 各階段關鍵模組 (重要裝置)\n`;
+            const phaseOrder = ['SEC','PEI','DXE','BDS','SMM'];
+            phaseOrder.forEach(phase => {
+                const modules = phaseModules[phase] || [];
+                const important = modules.filter(m => IMPORTANT_DEVICES.some(k => (m.device_category||'').includes(k)));
+                if(important.length === 0) return;
+                md += `### ${phase} Phase (${important.length} 項)\n`;
+                md += `| 模組 | Entry | 裝置 | 檔案 |\n|------|-------|------|------|\n`;
+                important.slice(0,30).forEach(m => {
+                    const entry = m.entry_point || (m.entry_reason==='LIBRARY_SKIP'?'Library':'—');
+                    const location = m.entry_file ? m.entry_file.split(/[\\/]/).pop() : '';
+                    md += `| ${m.name||''} | ${entry} | ${m.device_category||'Other'} | ${location}:${m.entry_line||''} |\n`;
+                });
+                if(important.length > 30) md += `| … 還有 ${important.length-30} 個模組 |\n`;
+                md += `\n`;
+            });
+            md += `## 4. OEM Hooks\n總共 ${oemHooksTotal} 個 (ProtocolInstall/Callback/Notify)，詳細清單請參閱完整 JSON。\n`;
+            return md;
+        }
+
+        // 下載 Markdown
+        function downloadMarkdown(content) {
+            const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `TerraEdge_PowerOn_Sequence_${new Date().toISOString().slice(0,10)}.md`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // 主要載入與渲染流程
+        async function loadAndRender() {
+            if (!jsonInput.files.length) {
+                container.innerHTML = `<div class="alert alert-warning">請先選擇 JSON 檔案</div>`;
+                return;
+            }
+            spinner.classList.remove('d-none');
+            container.innerHTML = '';
+            try {
+                const jsonStr = await readFile(jsonInput.files[0]);
+                const jsonData = JSON.parse(jsonStr);
+                let mdText = '';
+                if (mdInput.files.length) mdText = await readFile(mdInput.files[0]);
+                currentJsonData = jsonData;   // 儲存供下載使用
+                const dataPack = { jsonData, mdText };
+                container.innerHTML = renderHtml(dataPack);
+            } catch (e) {
+                container.innerHTML = `<div class="alert alert-danger">解析失敗: ${e.message}</div>`;
+            } finally {
+                spinner.classList.add('d-none');
+            }
+        }
+
+        generateBtn.addEventListener('click', loadAndRender);
+
+        downloadBtn.addEventListener('click', () => {
+            if (!currentJsonData) {
+                alert('請先上傳 JSON 並點選「更新網頁」載入資料');
+                return;
+            }
+            const mdContent = generateMarkdown({ jsonData: currentJsonData });
+            downloadMarkdown(mdContent);
+        });
+
+        // 初次頁面提示
+    })();
+</script>
+</body>
+</html>
